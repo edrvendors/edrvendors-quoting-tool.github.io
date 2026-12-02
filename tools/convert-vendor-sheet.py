@@ -303,11 +303,22 @@ def parse_overage(raw):
 
 
 def parse_debris_ton_override(raw, other_text, other_pattern):
-    """CnD Waste / Mixed Waste columns: '$57 Per Ton' -> 57.0. Falls back
+    """CnD Waste / Mixed Waste columns: '$57 Per Ton' -> 57.0, or a bare
+    number (65) -> 65.0 -- some vendors (Humpf Sanitation, Redbox+ of
+    Melbourne) write the rate straight into the cell with no '$'/'Per Ton'
+    text at all, which the regex-only version of this function silently
+    missed, dropping every size for those rows (found 2026-12-02: Humpf
+    produced zero rules at all; 20 of Redbox+ of Melbourne's 21 Haul +
+    Disposal Commercial rows did too, since their CnD Waste cell is just
+    the number 35). A bare-number cell is checked first since it's
+    unambiguous; falls back to the regex for text-formatted cells, then
     to a debris-qualified rate embedded in the Other column ('$35 Per
     CnD Ton') only when the dedicated column itself is blank -- a real
     per-column value always wins over free text."""
     if raw is not None and not (isinstance(raw, float) and math.isnan(raw)):
+        bare = as_number(raw)
+        if bare is not None:
+            return bare
         m = PER_TON_RE.search(str(raw))
         if m:
             return float(m.group(1))
@@ -466,6 +477,18 @@ def convert(xlsx_path):
                 if parsed is None:
                     skipped.append((state_full, city, vendor, col, raw_val))
                     continue
+                if parsed.get('days') is None and other_text:
+                    # A per-size haul rate (e.g. "$300 Per Haul") sometimes
+                    # carries no day count at all -- Dee puts the rental
+                    # period in the Other column instead ("14 Day Rental")
+                    # when the sizes already need their own per-haul prices
+                    # (Handy Can, confirmed 2026-12-02). Only used as a
+                    # fallback -- a day count embedded in the size cell
+                    # itself (Berry Disposal's "$275 Haul / 14 Days") always
+                    # wins.
+                    other_days_m = DAYS_FLEXIBLE_RE.search(str(other_text))
+                    if other_days_m:
+                        parsed['days'] = int(other_days_m.group(1))
                 if parsed.get('sizeMustCall'):
                     # This specific size needs a call -- same notice
                     # treatment as a must_call_for_pricing row, scoped to
